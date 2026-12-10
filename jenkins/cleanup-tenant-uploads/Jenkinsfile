@@ -18,7 +18,9 @@
 //   Global env   GS_PROD_API_URL, GS_SERVICE_TOKEN, GS_BACKUP_S3_BUCKET, GS_BACKUP_AWS_REGION,
 //                GS_SLACK_WEBHOOK_URL (#ops), GS_UPLOADS_DIR (optional, default /var/grubstack/uploads)
 pipeline {
-    agent any
+    // Works on files on the old control plane (uploads folder / host nginx). Runs on the node labelled
+    // control-plane: the built-in node on the old Jenkins, an agent there from the new one (item 8).
+    agent { label 'control-plane' }
     triggers {
         cron('H 6 * * *')
     }

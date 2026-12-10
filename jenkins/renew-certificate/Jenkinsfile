@@ -22,7 +22,9 @@ def currentExpiry = ''
 def installed = [:]
 
 pipeline {
-    agent any
+    // Works on files on the old control plane (uploads folder / host nginx). Runs on the node labelled
+    // control-plane: the built-in node on the old Jenkins, an agent there from the new one (item 8).
+    agent { label 'control-plane' }
     triggers {
         cron('H 6 * * 1')
     }

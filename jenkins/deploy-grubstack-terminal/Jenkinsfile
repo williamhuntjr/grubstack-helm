@@ -1,5 +1,10 @@
 pipeline {
     agent any
+    // The cluster, from the kubeconfig-grubstack credential (was ~/.kube on the Jenkins box). Moving to
+    // a new cluster means updating that credential, not this file.
+    environment {
+        KUBECONFIG = credentials('kubeconfig-grubstack')
+    }
     parameters {
         string(name: 'ACTION', defaultValue: 'deploy', description: 'deploy or remove')
         string(name: 'SLUG', description: 'Customer slug')
@@ -13,7 +18,7 @@ pipeline {
             }
             steps {
                 sh """
-                    helm upgrade --install grubstack-terminal-${params.SLUG} /opt/grubstack-helm/grubstack-terminal \\
+                    helm upgrade --install grubstack-terminal-${params.SLUG} ./grubstack-terminal \\
                         --set customer.host=terminal-${params.SLUG}.grubstack.app \\
                         --set customer.slug=${params.SLUG} \\
                         --set customer.apiUrl=${params.API_URL} \\

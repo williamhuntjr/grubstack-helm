@@ -1,5 +1,10 @@
 pipeline {
     agent any
+    // The cluster, from the kubeconfig-grubstack credential (was ~/.kube on the Jenkins box). Moving to
+    // a new cluster means updating that credential, not this file.
+    environment {
+        KUBECONFIG = credentials('kubeconfig-grubstack')
+    }
     parameters {
         string(name: 'ACTION', defaultValue: 'deploy', description: 'deploy or remove')
         string(name: 'SLUG', description: 'Customer slug')
@@ -24,7 +29,7 @@ pipeline {
                         --from-literal=secret=\$(openssl rand -hex 32) \\
                         -n grubstack 2>/dev/null || \\
                         kubectl get secret grubstack-revalidate-${params.SLUG} -n grubstack > /dev/null
-                    helm upgrade --install grubstack-core-api-${params.SLUG} /opt/grubstack-helm/grubstack-core-api \\
+                    helm upgrade --install grubstack-core-api-${params.SLUG} ./grubstack-core-api \\
                         --set customer.host=api-${params.SLUG}.grubstack.app \\
                         --set customer.slug=${params.SLUG} \\
                         --set customer.webAppUrl=https://web-${params.SLUG}.grubstack.app \\
