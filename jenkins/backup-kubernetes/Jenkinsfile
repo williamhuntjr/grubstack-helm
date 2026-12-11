@@ -1,0 +1,137 @@
+// Nightly backup of the Kubernetes control plane to S3: an etcd snapshot (every object in the cluster,
+// Secrets included) plus /etc/kubernetes (cluster CA and other keys, static pod manifests, kubeconfigs).
+// Setup and restore instructions: grubstack-dev-tools/infrastructure/kubernetes/BACKUPS.md
+//
+// The archive is made on the control plane by /usr/local/sbin/grubstack-k8s-backup. Jenkins reaches it
+// over SSH as user k8s-backup with /var/lib/jenkins/.ssh/k8s-backup_ed25519; that key's authorized_keys
+// entry is a forced command, so it can only produce a backup.
+//
+// Needs (Jenkins → Manage Jenkins):
+//   Credentials  aws-backup        username = AWS access key ID, password = secret access key
+//                                  (its IAM policy must allow kubernetes/*)
+//   Global env   GS_BACKUP_S3_BUCKET, GS_BACKUP_AWS_REGION, GS_SLACK_WEBHOOK_URL (#ops)
+//                GS_K8S_BACKUP_HEARTBEAT_URL (optional) — Uptime Kuma Push monitor URL, called after each good backup
+pipeline {
+    agent any
+    triggers {
+        cron('H 1 * * *')
+    }
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '60'))
+    }
+    environment {
+        AWS_IMAGE     = 'amazon/aws-cli:latest'
+        S3_PREFIX     = 'kubernetes/nightly'
+        CONTROL_PLANE = 'k8s.grubstack.app'
+        SSH_KEY       = '/var/lib/jenkins/.ssh/k8s-backup_ed25519'
+    }
+    stages {
+        stage('Snapshot') {
+            steps {
+                sh '''
+                    set -eu
+                    rm -rf out && mkdir -m 700 out
+                    date -u +%Y/%m/%d/%H%M%SZ > stamp.txt
+                    date +%s > started.txt
+
+                    ssh -i "$SSH_KEY" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+                        "k8s-backup@$CONTROL_PLANE" backup > out/kubernetes.tar.gz
+
+                    # Everything a restore needs must be in the archive.
+                    tar -tzf out/kubernetes.tar.gz > contents.txt
+                    for f in backup/etcd-snapshot.db backup/etcd-snapshot.status.json \
+                             etc/kubernetes/pki/ca.key etc/kubernetes/pki/etcd/ca.key \
+                             etc/kubernetes/pki/sa.key etc/kubernetes/pki/front-proxy-ca.key \
+                             etc/kubernetes/admin.conf etc/kubernetes/manifests/etcd.yaml; do
+                        grep -qx "$f" contents.txt || { echo "missing from archive: $f"; exit 1; }
+                    done
+                    tar -xzOf out/kubernetes.tar.gz backup/etcd-snapshot.status.json > status.json
+                    cat status.json
+                    ls -l out
+                '''
+            }
+        }
+        stage('Upload to S3') {
+            steps {
+                writeFile file: 'write_manifest.py', text: '''
+import json, os
+
+status = json.load(open("status.json"))
+manifest = {
+    "stamp": open("stamp.txt").read().strip(),
+    "control_plane": os.environ["CONTROL_PLANE"],
+    "etcd_revision": status["revision"],
+    "etcd_keys": status["totalKey"],
+    "etcd_size": status["totalSize"],
+    "files": {name: os.path.getsize(os.path.join("out", name)) for name in sorted(os.listdir("out"))},
+}
+with open("out/manifest.json", "w") as f:
+    json.dump(manifest, f, indent=2)
+'''
+                withCredentials([usernamePassword(credentialsId: 'aws-backup', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    sh '''
+                        set -eu
+                        python3 write_manifest.py
+                        STAMP=$(cat stamp.txt)
+
+                        aws() {
+                            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+                                -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION="$GS_BACKUP_AWS_REGION" \
+                                -v "$PWD:/work:ro" -w /work "$AWS_IMAGE" "$@"
+                        }
+
+                        aws s3 cp out/ "s3://$GS_BACKUP_S3_BUCKET/$S3_PREFIX/$STAMP/" --recursive --only-show-errors
+
+                        # Pointer to the newest backup. Written last, so it only ever points at a complete one.
+                        echo "$STAMP" > LATEST
+                        aws s3 cp LATEST "s3://$GS_BACKUP_S3_BUCKET/$S3_PREFIX/LATEST" --only-show-errors
+                    '''
+                }
+            }
+        }
+    }
+    post {
+        success {
+            writeFile file: 'notify_slack.py', text: '''
+import json, os, time
+
+manifest = json.load(open("out/manifest.json"))
+took = int(time.time()) - int(open("started.txt").read())
+size = manifest["files"]["kubernetes.tar.gz"] / 1024 / 1024
+dest = f"s3://{os.environ['GS_BACKUP_S3_BUCKET']}/{os.environ['S3_PREFIX']}/{manifest['stamp']}/"
+text = (
+    f":floppy_disk: *Nightly Kubernetes backup OK* in {took}s: etcd revision {manifest['etcd_revision']},"
+    f" {manifest['etcd_keys']} keys, archive {size:.1f} MB (from `{manifest['control_plane']}`) saved to `{dest}`"
+)
+with open("slack_payload.json", "w") as f:
+    json.dump({"text": text}, f)
+'''
+            sh 'python3 notify_slack.py'
+            // A Slack outage shouldn't turn a good backup red; set +x keeps the webhook URL out of the build log (TODO 31).
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
+            script {
+                if (env.GS_K8S_BACKUP_HEARTBEAT_URL?.trim()) {
+                    sh 'curl -fsS -m 10 -o /dev/null "$GS_K8S_BACKUP_HEARTBEAT_URL" || echo "Uptime Kuma heartbeat failed (backup itself succeeded)"'
+                }
+            }
+        }
+        failure {
+            writeFile file: 'notify_slack_failure.py', text: """
+import json
+
+payload = json.dumps({"text": ":rotating_light: *Nightly Kubernetes backup FAILED* - there is no new etcd backup from tonight. <${env.BUILD_URL}console|View console log>"})
+with open("slack_payload.json", "w") as f:
+    f.write(payload)
+"""
+            sh 'python3 notify_slack_failure.py'
+            // set +x keeps the webhook URL out of the build log (TODO 31).
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
+        }
+        cleanup {
+            // The archive holds the cluster CA key and every Secret — never leave it on the Jenkins disk.
+            deleteDir()
+        }
+    }
+}
