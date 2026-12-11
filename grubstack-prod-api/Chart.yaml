@@ -1,0 +1,6 @@
+apiVersion: v2
+name: grubstack-prod-api
+description: api.grubstack.app - the GrubStack production API (accounts, billing, tenants, outreach)
+type: application
+version: 0.1.0
+appVersion: "latest"

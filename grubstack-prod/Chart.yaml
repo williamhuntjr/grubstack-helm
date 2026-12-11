@@ -1,0 +1,6 @@
+apiVersion: v2
+name: grubstack-prod
+description: grubstack.app and www.grubstack.app - the GrubStack marketing site and dashboard sign-up (Next.js)
+type: application
+version: 0.1.0
+appVersion: "latest"

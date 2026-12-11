@@ -1,0 +1,20 @@
+# One copy to start: the rate limiter counts in memory per copy. (The outreach sender is safe with more:
+# it takes a Postgres advisory lock.)
+replicaCount: 1
+image:
+  repository: docker.grubstack.app/production/grubstack-prod-api
+  tag: latest
+  pullPolicy: Always
+host: api.grubstack.app
+# grubstack.ini lives in this Secret (not in the chart). Create or update it with:
+#   kubectl -n grubstack create secret generic grubstack-prod-api-config \
+#     --from-file=grubstack.ini=<path> --dry-run=client -o yaml | kubectl apply -f -
+configSecret: grubstack-prod-api-config
+service:
+  port: 8082
+resources:
+  requests:
+    cpu: 100m
+    memory: 512Mi
+  limits:
+    memory: 1Gi

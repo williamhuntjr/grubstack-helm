@@ -1,0 +1,17 @@
+replicaCount: 1
+image:
+  repository: docker.grubstack.app/production/grubstack-prod
+  tag: latest
+  pullPolicy: Always
+# Both served by the same pods, as on the old host nginx (www isn't redirected)
+hosts:
+  - grubstack.app
+  - www.grubstack.app
+service:
+  port: 3000
+resources:
+  requests:
+    cpu: 50m
+    memory: 192Mi
+  limits:
+    memory: 512Mi
