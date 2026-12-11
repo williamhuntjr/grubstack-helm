@@ -1,0 +1,6 @@
+apiVersion: v2
+name: grubstack-cdn
+description: cdn.grubstack.app - nginx serving the media library uploads from the storage server's NFS export
+type: application
+version: 0.1.0
+appVersion: "stable"

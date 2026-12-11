@@ -1,0 +1,18 @@
+replicaCount: 2
+image:
+  repository: nginx
+  tag: stable-alpine
+  pullPolicy: IfNotPresent
+host: cdn.grubstack.app
+# The same export grubstack-core-api writes to; mounted read-only here
+uploads:
+  nfsServer: 107.161.173.41
+  nfsPath: /var/grubstack/uploads
+service:
+  port: 80
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    memory: 64Mi
