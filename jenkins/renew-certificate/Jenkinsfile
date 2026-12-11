@@ -1,12 +1,13 @@
 // The grubstack.app wildcard certificate (grubstack.app + *.grubstack.app): checks it every Monday,
-// and installs a new one everywhere it's served (control-plane nginx and the proxy's HAProxy).
+// and installs a new one where it's served: the Kubernetes secret the proxy's HAProxy serves for every host.
 // Setup and how-to: grubstack-dev-tools/infrastructure/tls/CERTIFICATES.md
 //
 // SOURCE
 //   check        Report how long the certificate in use has left. Under 30 days: renew it if it came
 //                from Let's Encrypt, otherwise warn #ops that the purchased one needs renewing.
 //                Scheduled runs always do this.
-//   provided     Install the certificate + key you copied to /etc/ssl/grubstack-incoming/ on control-plane.
+//   provided     Install the certificate + key you copied to /etc/ssl/grubstack-incoming/ on the Jenkins
+//                server (build.grubstack.app) as grubstack.app.crt (with its chain) and grubstack.app.key.
 //   letsencrypt  Get a certificate from Let's Encrypt (DNS check through Route 53) and install it.
 //                The Monday checks then keep it renewed.
 //
@@ -22,9 +23,8 @@ def currentExpiry = ''
 def installed = [:]
 
 pipeline {
-    // Works on files on the old control plane (uploads folder / host nginx). Runs on the node labelled
-    // control-plane: the built-in node on the old Jenkins, an agent there from the new one (item 8).
-    agent { label 'control-plane' }
+    // Runs on the Jenkins server: the installer, its sudoers rule and the incoming folder are there.
+    agent any
     triggers {
         cron('H 6 * * 1')
     }
@@ -44,11 +44,10 @@ pipeline {
         // Let's Encrypt account and certificates. Must match LE_LIVE in install-grubstack-cert.
         LE_DIR        = '/var/lib/jenkins/grubstack-letsencrypt'
         INSTALLER     = '/usr/local/sbin/install-grubstack-cert'
-        CP_IP         = '107.161.173.73'   // control-plane nginx
-        PROXY_IP      = '107.161.173.97'   // HAProxy ingress
+        PROXY_IP      = '107.161.173.97'   // HAProxy ingress: serves every grubstack.app host
         // Checked by IP, so the result doesn't depend on DNS. The proxy serves this one certificate
-        // for every host, so any name there works.
-        ENDPOINTS     = '107.161.173.73:grubstack.app 107.161.173.73:www.grubstack.app 107.161.173.73:api.grubstack.app 107.161.173.73:cdn.grubstack.app 107.161.173.97:admin.grubstack.app'
+        // for every host; these are the main ones.
+        ENDPOINTS     = '107.161.173.97:grubstack.app 107.161.173.97:www.grubstack.app 107.161.173.97:api.grubstack.app 107.161.173.97:cdn.grubstack.app 107.161.173.97:admin.grubstack.app'
         RENEW_DAYS    = '30'
     }
     stages {
@@ -57,7 +56,7 @@ pipeline {
                 script {
                     def out = sh(returnStdout: true, script: '''#!/bin/bash
                         set -euo pipefail
-                        pem=$(echo | openssl s_client -connect "$CP_IP:443" -servername grubstack.app 2>/dev/null | openssl x509)
+                        pem=$(echo | openssl s_client -connect "$PROXY_IP:443" -servername grubstack.app 2>/dev/null | openssl x509)
                         end=$(printf '%s\\n' "$pem" | openssl x509 -noout -enddate | cut -d= -f2)
                         days=$(( ($(date -d "$end" +%s) - $(date +%s)) / 86400 ))
                         if printf '%s\\n' "$pem" | openssl x509 -noout -issuer | grep -qi "let.s encrypt"; then le=yes; else le=no; fi
@@ -131,8 +130,7 @@ pipeline {
         stage('Verify') {
             when { expression { action == 'provided' || action == 'letsencrypt' } }
             steps {
-                // nginx has it as soon as it reloads; the proxy's ingress controller picks up the new
-                // secret within a minute or so.
+                // The proxy's ingress controller picks up the new secret within a minute or so.
                 withEnv(["EXPECTED=${installed.FINGERPRINT}"]) {
                     sh '''#!/bin/bash
                         set -uo pipefail
@@ -170,7 +168,7 @@ pipeline {
                 } else if (action != 'none') {
                     def from = action == 'letsencrypt' ? "Let's Encrypt" : 'your certificate'
                     slack(":lock: *grubstack.app certificate renewed* from ${from}. Now expires ${installed.NOT_AFTER}; " +
-                          "verified on control-plane nginx and the proxy.")
+                          "verified on the proxy.")
                 }
             }
         }

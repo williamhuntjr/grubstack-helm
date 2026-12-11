@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
-# Installs the grubstack.app wildcard certificate (grubstack.app + *.grubstack.app) everywhere it's
-# served:
-#   - nginx on this host (control-plane): grubstack.app, www, api, cdn
-#     -> /etc/ssl/grubstack.app.crt and /etc/ssl/grubstack.app.key
-#   - Kubernetes secret default/grubstack-cert, which the HAProxy ingress controller on the proxy
-#     serves for every tenant storefront and admin.grubstack.app
+# Installs the grubstack.app wildcard certificate (grubstack.app + *.grubstack.app) where it's served:
+# the Kubernetes secret default/grubstack-cert, which the HAProxy ingress controller on the proxy serves
+# for every host (grubstack.app, www, api, cdn, admin and every tenant storefront). Since item 8 nothing
+# is served by the old control plane's nginx any more, so this no longer touches nginx.
 #
-# The renew-certificate Jenkins job runs it through sudo (Jenkins has no other root access here):
+# Runs on the Jenkins server (build.grubstack.app). The renew-certificate job runs it through sudo:
 #   install-grubstack-cert provided      the certificate + key copied to /etc/ssl/grubstack-incoming/
 #   install-grubstack-cert letsencrypt   the certificate the job just got from Let's Encrypt
 # Add --allow-earlier-expiry to install a certificate that expires before the one in use.
 #
-# Nothing changes unless the new certificate passes every check. The old files and secret are backed
-# up to /etc/ssl/grubstack-backups/<time>/ first, and put back if nginx or Kubernetes rejects the
-# new ones.
+# Nothing changes unless the new certificate passes every check. The current secret is backed up to
+# /etc/ssl/grubstack-backups/<time>/ first, and put back if Kubernetes rejects the new one.
 #
 # Source: grubstack-helm/jenkins/renew-certificate/install-grubstack-cert
 # Installed (root-owned, so Jenkins can't change what runs as root):
@@ -22,8 +19,6 @@
 set -euo pipefail
 umask 077
 
-CRT=/etc/ssl/grubstack.app.crt
-KEY=/etc/ssl/grubstack.app.key
 INCOMING=/etc/ssl/grubstack-incoming
 # Must match LE_DIR in the Jenkinsfile
 LE_LIVE=/var/lib/jenkins/grubstack-letsencrypt/config/live/grubstack.app
@@ -62,9 +57,9 @@ esac
 [[ -s $new_crt ]] || die "no certificate at $new_crt"
 [[ -s $new_key ]] || die "no private key at $new_key"
 
-# sudo clears the environment, so point kubectl at root's cluster credentials
+# sudo clears the environment, so point kubectl at the cluster credentials on this server
 if [[ -z ${KUBECONFIG:-} ]]; then
-  for config in /root/.kube/config /etc/kubernetes/admin.conf; do
+  for config in /root/.kube/config /var/lib/jenkins/.kube/config /etc/kubernetes/admin.conf; do
     if [[ -r $config ]]; then
       export KUBECONFIG=$config
       break
@@ -85,7 +80,7 @@ echo "== Checking the new certificate ($new_crt)"
 openssl x509 -in "$work/crt" -noout 2> /dev/null || die "$new_crt is not a PEM certificate"
 # -passin pass: fails straight away on a passphrase-protected key instead of waiting for input
 openssl pkey -in "$work/key" -passin pass: -noout 2> /dev/null ||
-  die "$new_key is not a PEM private key, or it has a passphrase (nginx and HAProxy need it without one)"
+  die "$new_key is not a PEM private key, or it has a passphrase (HAProxy needs it without one)"
 
 cert_pub=$(openssl x509 -in "$work/crt" -noout -pubkey | openssl pkey -pubin -outform DER | sha256sum)
 key_pub=$(openssl pkey -in "$work/key" -passin pass: -pubout -outform DER | sha256sum)
@@ -109,10 +104,12 @@ openssl verify -CAfile "$CA_BUNDLE" -untrusted "$work/crt" "$work/leaf" > /dev/n
 echo "   chain is complete and trusted"
 
 new_end=$(end_epoch "$work/crt")
-if [[ -s $CRT ]]; then
-  current_end=$(end_epoch "$CRT")
-  if [[ $(fingerprint "$CRT") == "$(fingerprint "$work/crt")" ]]; then
-    echo "   same certificate as the one installed (installing again anyway, to make sure Kubernetes has it too)"
+# The certificate in use: the one in the Kubernetes secret
+if kubectl get secret "$SECRET_NAME" -n "$SECRET_NAMESPACE" -o jsonpath='{.data.tls\.crt}' 2> /dev/null |
+  base64 -d > "$work/current" 2> /dev/null && [[ -s $work/current ]]; then
+  current_end=$(end_epoch "$work/current")
+  if [[ $(fingerprint "$work/current") == "$(fingerprint "$work/crt")" ]]; then
+    echo "   same certificate as the one installed (installing again anyway)"
   elif ((new_end < current_end)) && ! $allow_earlier; then
     die "the new certificate expires $(date -ud "@$new_end"), before the current one ($(date -ud "@$current_end")). Run with --allow-earlier-expiry (ALLOW_EARLIER_EXPIRY in Jenkins) if that's intended."
   fi
@@ -122,8 +119,6 @@ echo "== Backing up the current certificate"
 backup=$BACKUPS/$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$backup"
 chmod 700 "$BACKUPS" "$backup"
-[[ -e $CRT ]] && cp -p "$CRT" "$backup/"
-[[ -e $KEY ]] && cp -p "$KEY" "$backup/"
 had_secret=false
 if kubectl get secret "$SECRET_NAME" -n "$SECRET_NAMESPACE" -o yaml > "$backup/k8s-secret.yaml" 2> /dev/null; then
   had_secret=true
@@ -132,41 +127,9 @@ else
 fi
 echo "   $backup"
 
-# Replace a file atomically, keeping the owner and permissions of the one it replaces
-put() {
-  local src=$1 dest=$2 mode=$3 tmp=$2.new.$$
-  cp "$src" "$tmp"
-  if [[ -e $dest ]]; then
-    chown --reference="$dest" "$tmp"
-    chmod --reference="$dest" "$tmp"
-  else
-    chown root:root "$tmp"
-    chmod "$mode" "$tmp"
-  fi
-  mv -f "$tmp" "$dest"
-}
-
-restore_nginx() {
-  echo "   restoring the previous nginx certificate" >&2
-  [[ -e $backup/grubstack.app.crt ]] && cp -p "$backup/grubstack.app.crt" "$CRT"
-  [[ -e $backup/grubstack.app.key ]] && cp -p "$backup/grubstack.app.key" "$KEY"
-  nginx -t && systemctl reload nginx
-}
-
-echo "== Installing for nginx (grubstack.app, www, api, cdn)"
-put "$work/crt" "$CRT" 644
-put "$work/key" "$KEY" 600
-if ! nginx -t; then
-  restore_nginx || true
-  die "nginx rejected the new certificate; the previous one is back in place"
-fi
-systemctl reload nginx
-echo "   nginx reloaded"
-
-echo "== Updating Kubernetes secret $SECRET_NAMESPACE/$SECRET_NAME (proxy: tenant storefronts, admin)"
+echo "== Updating Kubernetes secret $SECRET_NAMESPACE/$SECRET_NAME (the proxy: every grubstack.app host)"
 if ! kubectl create secret tls "$SECRET_NAME" -n "$SECRET_NAMESPACE" --cert="$work/crt" --key="$work/key" \
   --dry-run=client -o yaml | kubectl apply -f -; then
-  restore_nginx || true
   if $had_secret; then kubectl apply -f "$backup/k8s-secret.yaml" || true; fi
   die "couldn't update the Kubernetes secret; the previous certificate is back in place"
 fi
