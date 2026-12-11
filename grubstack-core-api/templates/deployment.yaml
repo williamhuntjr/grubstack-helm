@@ -24,8 +24,9 @@ spec:
       volumes:
         - name: uploads-volume
           nfs:
-            server: 107.161.173.73
-            path: /var/grubstack/uploads
+            # The media library uploads, on the storage server (shared with grubstack-cdn, which serves them)
+            server: {{ (.Values.uploads | default dict).nfsServer | default "107.161.173.41" }}
+            path: {{ (.Values.uploads | default dict).nfsPath | default "/var/grubstack/uploads" }}
             readOnly: false
       containers:
         - name: {{ .Chart.Name }}

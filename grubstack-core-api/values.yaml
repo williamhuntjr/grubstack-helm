@@ -13,6 +13,10 @@ customer:
   accessToken: abcdefg
   webAppUrl: https://order.grubstack.app
   productionApiUrl: https://prod-api.grubstack.app/v1
+uploads:
+  # NFS export holding every tenant's media library (storage.grubstack.app)
+  nfsServer: 107.161.173.41
+  nfsPath: /var/grubstack/uploads
 database:
   host: localhost
   name: grubstack_core
