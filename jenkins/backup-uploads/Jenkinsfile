@@ -1,6 +1,6 @@
 // Nightly backup of the media library uploads (every tenant's menu images and other files) to S3.
-// The uploads live on this same box (the NFS export the core-api pods mount), so the job reads
-// them directly, read-only. Each tenant's folder becomes its own archive, so one restaurant can be
+// The uploads are the storage server's NFS export (what the core-api pods mount), mounted on the
+// Jenkins server at /var/grubstack/uploads, so the job reads them directly, read-only. Each tenant's folder becomes its own archive, so one restaurant can be
 // downloaded or restored without unpacking everyone's.
 // Setup and restore instructions: grubstack-dev-tools/infrastructure/postgres/BACKUPS.md ("Media uploads")
 //
@@ -11,9 +11,9 @@
 //                GS_UPLOADS_DIR (optional, default /var/grubstack/uploads)
 //                GS_UPLOADS_HEARTBEAT_URL (optional) — Uptime Kuma Push monitor URL, called after each good backup
 pipeline {
-    // Works on files on the old control plane (uploads folder / host nginx). Runs on the node labelled
-    // control-plane: the built-in node on the old Jenkins, an agent there from the new one (item 8).
-    agent { label 'control-plane' }
+    // The uploads live on storage.grubstack.app; the Jenkins server mounts that NFS export at
+    // /var/grubstack/uploads (root squashed, like the cluster's mounts), so this runs on the Jenkins server.
+    agent any
     triggers {
         cron('H 3 * * *')
     }
@@ -77,9 +77,9 @@ echo "Packed $packed tenant folder(s)"
                     date -u +%Y/%m/%d/%H%M%SZ > stamp.txt
                     date +%s > started.txt
 
-                    # Root inside the container so every tenant's files are readable whoever owns them;
-                    # the uploads are mounted read-only, so nothing there can change. Ownership of the
-                    # archives goes back to the Jenkins user afterwards.
+                    # Root inside the container (squashed to nobody by the NFS export, which can still read
+                    # every file); the uploads are mounted read-only, so nothing there can change.
+                    # Ownership of the archives goes back to the Jenkins user afterwards.
                     docker run --rm \
                         -v "$UPLOADS_DIR:/src:ro" -v "$PWD:/work" \
                         "$PACK_IMAGE" sh -c "sh /work/pack.sh && chown -R $(id -u):$(id -g) /work/out /work/counts.txt /work/source_kb.txt"

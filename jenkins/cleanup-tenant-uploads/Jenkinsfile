@@ -11,16 +11,16 @@
 //     so every deleted folder is still in S3 for the backup's 30 days.
 //   - Refuses to delete more than MAX_DELETE folders in one run (a bad keep list must never wipe
 //     live tenants' images; see the reconcile-deployments incident).
-// Runs after backup-uploads (H 3, up to an hour). Must run on the box that holds the uploads.
+// Runs after backup-uploads (H 3, up to an hour). Must run where the uploads are mounted (the Jenkins server).
 //
 // Needs (Jenkins → Manage Jenkins), all already set up for other jobs:
 //   Credentials  aws-backup   (reads files/nightly/LATEST)
 //   Global env   GS_PROD_API_URL, GS_SERVICE_TOKEN, GS_BACKUP_S3_BUCKET, GS_BACKUP_AWS_REGION,
 //                GS_SLACK_WEBHOOK_URL (#ops), GS_UPLOADS_DIR (optional, default /var/grubstack/uploads)
 pipeline {
-    // Works on files on the old control plane (uploads folder / host nginx). Runs on the node labelled
-    // control-plane: the built-in node on the old Jenkins, an agent there from the new one (item 8).
-    agent { label 'control-plane' }
+    // The uploads live on storage.grubstack.app; the Jenkins server mounts that NFS export at
+    // /var/grubstack/uploads (root squashed, like the cluster's mounts), so this runs on the Jenkins server.
+    agent any
     triggers {
         cron('H 6 * * *')
     }
@@ -138,10 +138,14 @@ echo "$MODE: $count folder(s)"
                     fi
                     echo "$MODE" > mode.txt
 
-                    # Root inside the container, since core-api writes the uploads as root
-                    docker run --rm -e MODE="$MODE" -e MAX_DELETE="$MAX_DELETE" \
+                    # As uid 1000: core-api's workers write every upload as uid 1000 (the image's nginx user),
+                    # and the NFS export squashes root, so root couldn't delete them. result.txt is made
+                    # writable for that user up front.
+                    : > result.txt
+                    chmod 666 result.txt
+                    docker run --rm --user 1000:1000 -e MODE="$MODE" -e MAX_DELETE="$MAX_DELETE" \
                         -v "$UPLOADS_DIR:/src" -v "$PWD:/work" \
-                        "$WORK_IMAGE" sh -c "sh /work/clean.sh; status=\\$?; chown $(id -u):$(id -g) /work/result.txt; exit \\$status"
+                        "$WORK_IMAGE" sh /work/clean.sh
                     cat result.txt
                 '''
             }
