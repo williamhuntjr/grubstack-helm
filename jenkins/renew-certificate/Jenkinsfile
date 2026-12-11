@@ -114,7 +114,7 @@ pipeline {
                 withEnv(["ACTION=${action}", "EXTRA=${params.ALLOW_EARLIER_EXPIRY ? '--allow-earlier-expiry' : ''}"]) {
                     sh '''#!/bin/bash
                         set -euo pipefail
-                        sudo -n "$INSTALLER" "$ACTION" $EXTRA | tee install.log
+                        sudo -n "$INSTALLER" "$ACTION" ${EXTRA:-} | tee install.log  # withEnv drops an empty EXTRA, so default it
                     '''
                 }
                 script {
