@@ -4,7 +4,9 @@ image:
   tag: "latest"
   pullPolicy: Always
 service:
-  type: LoadBalancer
+  # ClusterIP: the ingress controller on the proxy routes to pod IPs; nothing hands out load balancer
+  # addresses here, so LoadBalancer sat at <pending> forever and made `helm --wait` time out (2026-12-11)
+  type: ClusterIP
   port: 3000
 customer:
   host: web.grubstack.app
