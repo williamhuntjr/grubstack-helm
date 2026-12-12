@@ -1,0 +1,34 @@
+// Kubernetes cluster health check every 10 minutes, posting problems to Slack #ops (TODO item 9).
+// What it checks and when it posts: check_cluster.py in this folder. Each server's own health (disk,
+// memory, services) is checked on the server by gs-health-check (grubstack-dev-tools/infrastructure/ansible).
+//
+// Needs (Jenkins → Manage Jenkins):
+//   Credentials  kubeconfig-grubstack   (the same one the deploy jobs use)
+//   Global env   GS_SLACK_WEBHOOK_URL (#ops)
+//                GS_CLUSTER_CHECK_HEARTBEAT_URL (optional) — Uptime Kuma Push monitor URL, pinged every run,
+//                so the check itself stopping (Jenkins down) also raises an alert
+pipeline {
+    agent any
+    triggers {
+        cron('H/10 * * * *')
+    }
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 5, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '200'))
+    }
+    environment {
+        KUBECONFIG = credentials('kubeconfig-grubstack')
+        // Kept outside the workspace, so a fresh checkout doesn't forget what has been announced
+        CHECK_STATE_FILE = "${env.JENKINS_HOME}/gs-monitor/check-cluster-state.json"
+    }
+    stages {
+        stage('Check') {
+            steps {
+                checkout scm
+                // The webhook comes from the environment inside Python, so it never appears in this log
+                sh 'python3 jenkins/check-cluster/check_cluster.py'
+            }
+        }
+    }
+}
