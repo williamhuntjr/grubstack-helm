@@ -38,17 +38,17 @@ spec:
               value: {{ .Values.env.productionUrl | quote }}
             - name: STRIPE_DASHBOARD_URL
               value: {{ .Values.env.stripeDashboardUrl | quote }}
-          # "/" answers straight from proxy.ts (a redirect to sign-in without a session), so these
-          # don't depend on prod-api being up
+          # /robots.txt is skipped by proxy.ts and answers without prod-api; "/" redirected to sign-in,
+          # so every probe logged a "terminated redirects" warning
           readinessProbe:
             httpGet:
-              path: /
+              path: /robots.txt
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
           livenessProbe:
             httpGet:
-              path: /
+              path: /robots.txt
               port: http
             initialDelaySeconds: 20
             periodSeconds: 30

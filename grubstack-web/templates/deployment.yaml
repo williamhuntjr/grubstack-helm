@@ -29,6 +29,16 @@ spec:
             - name: http
               containerPort: {{ .Values.service.port }}
               protocol: TCP
+          # Ready only once the app answers, so a deploy or restart keeps sending traffic to the old pod
+          # until the new one can serve it (without this, each rollout gave a few seconds of 503s).
+          # /favicon.ico: a static file the middleware skips, so the probe never touches the API.
+          readinessProbe:
+            httpGet:
+              path: /favicon.ico
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
           env:
             - name: API_URL
               value: "{{ .Values.customer.apiUrl }}"

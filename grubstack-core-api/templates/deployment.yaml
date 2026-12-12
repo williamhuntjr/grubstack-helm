@@ -39,6 +39,16 @@ spec:
             - name: http
               containerPort: 80
               protocol: TCP
+          # Ready only once the app answers, so a deploy or restart keeps sending traffic to the old pod
+          # until the new one can serve it (without this, each rollout gave a few seconds of 503s).
+          # /health: answers from Flask without touching the database, so a db1 blip doesn't pull every tenant's API out of service.
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
           env:
             - name: TENANT_ID
               value: "{{ .Values.customer.tenantId }}"
