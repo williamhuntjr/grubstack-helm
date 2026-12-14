@@ -1,0 +1,143 @@
+// Nightly backup of the build server to S3: Jenkins home (jobs and their history, credentials and the keys that
+// decrypt them, plugins, the k8s-backup SSH key, kubeconfigs, docker logins) plus the registry's htpasswd (its compose file is in the
+// Ansible role) and the nginx sites. Not backed up: workspaces and caches (rebuilt), and the registry's images
+// (/opt/registry/data, 4 GB: rebuilt by running each app's build job).
+// Restore: grubstack-dev-tools/infrastructure/ansible (build.yml, restore-jenkins.yml).
+//
+// THE ARCHIVE HOLDS EVERY JENKINS SECRET IN A DECRYPTABLE FORM (credentials.xml + secrets/master.key):
+// AWS keys, Slack webhook, kubeconfig, GitHub token. SSE-S3 at rest; only the Jenkins key and the read-only
+// DR key may read jenkins/*.
+//
+// Needs (Jenkins → Manage Jenkins):
+//   Credentials  aws-backup        (its IAM policy must allow jenkins/*)
+//   Global env   GS_BACKUP_S3_BUCKET, GS_BACKUP_AWS_REGION, GS_SLACK_WEBHOOK_URL (#ops)
+//                GS_JENKINS_BACKUP_HEARTBEAT_URL (optional) — Uptime Kuma Push monitor URL, called after each good backup
+pipeline {
+    agent any
+    triggers {
+        cron('H 4 * * *')
+    }
+    options {
+        disableConcurrentBuilds()
+        timeout(time: 20, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '60'))
+    }
+    environment {
+        AWS_IMAGE = 'amazon/aws-cli:latest'
+        S3_PREFIX = 'jenkins/nightly'
+    }
+    stages {
+        stage('Pack') {
+            steps {
+                sh '''
+                    set -eu
+                    rm -rf out && mkdir -m 700 out
+                    date -u +%Y/%m/%d/%H%M%SZ > stamp.txt
+                    date +%s > started.txt
+                    H="${JENKINS_HOME#/}"
+
+                    # Jenkins keeps writing logs and build records while this runs: tar exits 1 for
+                    # "file changed as we read it", which is fine here; anything above 1 is a real error.
+                    rc=0
+                    tar -czf out/jenkins.tar.gz -C / \
+                        --exclude="$H/workspace" --exclude="$H/caches" --exclude="$H/.cache" \
+                        --exclude="$H/.m2" --exclude="$H/.jenkins/cache" --exclude="$H/logs" \
+                        --exclude="$H/org.jenkinsci.plugins.github_branch_source.GitHubSCMProbe.cache" \
+                        "$H" opt/registry/auth/htpasswd etc/nginx/sites-available \
+                        || rc=$?
+                    [ "$rc" -le 1 ] || { echo "tar failed ($rc)"; exit 1; }
+
+                    # Everything a restore needs must be in the archive (and the archive must read back whole).
+                    tar -tzf out/jenkins.tar.gz > contents.txt
+                    for f in "$H/config.xml" "$H/credentials.xml" "$H/secrets/master.key" \
+                             "$H/secrets/hudson.util.Secret" "$H/jobs/backup-postgres/config.xml" \
+                             "$H/.ssh/k8s-backup_ed25519" "$H/.docker/config.json" \
+                             opt/registry/auth/htpasswd; do
+                        grep -qx "$f" contents.txt || { echo "missing from archive: $f"; exit 1; }
+                    done
+                    grep -c "^$H/jobs/[^/]*/config.xml$" contents.txt > jobs.txt
+                    ls "$JENKINS_HOME"/plugins/*.jpi | wc -l > plugins.txt
+                    sed -n 's:.*<version>\\(.*\\)</version>.*:\\1:p' "$JENKINS_HOME/config.xml" | head -1 > version.txt
+                    ls -l out
+                '''
+            }
+        }
+        stage('Upload to S3') {
+            steps {
+                writeFile file: 'write_manifest.py', text: '''
+import json, os
+
+manifest = {
+    "stamp": open("stamp.txt").read().strip(),
+    "jenkins_version": open("version.txt").read().strip(),
+    "jobs": int(open("jobs.txt").read()),
+    "plugins": int(open("plugins.txt").read()),
+    "files": {name: os.path.getsize(os.path.join("out", name)) for name in sorted(os.listdir("out"))},
+}
+with open("out/manifest.json", "w") as f:
+    json.dump(manifest, f, indent=2)
+'''
+                withCredentials([usernamePassword(credentialsId: 'aws-backup', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    sh '''
+                        set -eu
+                        python3 write_manifest.py
+                        STAMP=$(cat stamp.txt)
+
+                        aws() {
+                            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+                                -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION="$GS_BACKUP_AWS_REGION" \
+                                -v "$PWD:/work:ro" -w /work "$AWS_IMAGE" "$@"
+                        }
+
+                        aws s3 cp out/ "s3://$GS_BACKUP_S3_BUCKET/$S3_PREFIX/$STAMP/" --recursive --only-show-errors
+
+                        # Pointer to the newest backup. Written last, so it only ever points at a complete one.
+                        echo "$STAMP" > LATEST
+                        aws s3 cp LATEST "s3://$GS_BACKUP_S3_BUCKET/$S3_PREFIX/LATEST" --only-show-errors
+                    '''
+                }
+            }
+        }
+    }
+    post {
+        success {
+            writeFile file: 'notify_slack.py', text: '''
+import json, os, time
+
+manifest = json.load(open("out/manifest.json"))
+took = int(time.time()) - int(open("started.txt").read())
+size = manifest["files"]["jenkins.tar.gz"] / 1024 / 1024
+dest = f"s3://{os.environ['GS_BACKUP_S3_BUCKET']}/{os.environ['S3_PREFIX']}/{manifest['stamp']}/"
+text = (
+    f":floppy_disk: *Nightly Jenkins backup OK* in {took}s: Jenkins {manifest['jenkins_version']},"
+    f" {manifest['jobs']} jobs, {manifest['plugins']} plugins, archive {size:.1f} MB saved to `{dest}`"
+)
+with open("slack_payload.json", "w") as f:
+    json.dump({"text": text}, f)
+'''
+            sh 'python3 notify_slack.py'
+            // A Slack outage shouldn't turn a good backup red; set +x keeps the webhook URL out of the build log (TODO 31).
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
+            script {
+                if (env.GS_JENKINS_BACKUP_HEARTBEAT_URL?.trim()) {
+                    sh 'curl -fsS -m 10 -o /dev/null "$GS_JENKINS_BACKUP_HEARTBEAT_URL" || echo "Uptime Kuma heartbeat failed (backup itself succeeded)"'
+                }
+            }
+        }
+        failure {
+            writeFile file: 'notify_slack_failure.py', text: """
+import json
+
+payload = json.dumps({"text": ":rotating_light: *Nightly Jenkins backup FAILED* - there is no new Jenkins backup from tonight. <${env.BUILD_URL}console|View console log>"})
+with open("slack_payload.json", "w") as f:
+    f.write(payload)
+"""
+            sh 'python3 notify_slack_failure.py'
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
+        }
+        cleanup {
+            // The archive holds every Jenkins secret — never leave it on the disk.
+            deleteDir()
+        }
+    }
+}

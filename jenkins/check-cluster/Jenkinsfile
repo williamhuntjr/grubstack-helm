@@ -5,7 +5,7 @@
 // Needs (Jenkins → Manage Jenkins):
 //   Credentials  kubeconfig-grubstack   (the same one the deploy jobs use)
 //                aws-backup             (the backup jobs' key; only its ListBucket/GetObject rights are used,
-//                                        to read the postgres, files and kubernetes LATEST pointers)
+//                                        to read the postgres, files, kubernetes and jenkins LATEST pointers)
 //   Global env   GS_SLACK_WEBHOOK_URL (#ops), GS_BACKUP_S3_BUCKET, GS_BACKUP_AWS_REGION
 //                GS_CLUSTER_CHECK_HEARTBEAT_URL (optional) — Uptime Kuma Push monitor URL, pinged every run,
 //                so the check itself stopping (Jenkins down) also raises an alert
@@ -38,7 +38,7 @@ pipeline {
                         docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
                             -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION="$GS_BACKUP_AWS_REGION" \
                             -e BUCKET="$GS_BACKUP_S3_BUCKET" -v "$BACKUP_LATEST_DIR:/out" --entrypoint sh "$AWS_IMAGE" -c '
-                                for p in postgres files kubernetes; do
+                                for p in postgres files kubernetes jenkins; do
                                     aws s3 cp "s3://$BUCKET/$p/nightly/LATEST" "/out/$p.txt" --only-show-errors \
                                         || rm -f "/out/$p.txt"
                                 done' || true

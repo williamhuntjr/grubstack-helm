@@ -10,7 +10,7 @@ gs-health-check (grubstack-dev-tools/infrastructure/ansible); this covers what o
   critical  the Kubernetes API can't be reached
   warning   a pod Evicted, in CrashLoopBackOff / ImagePullBackOff / ErrImagePull /
             CreateContainerConfigError, or stuck Terminating for more than 10 minutes
-  critical  a nightly backup (postgres, uploads, kubernetes) older than 26 hours, going by its S3 LATEST
+  critical  a nightly backup (postgres, uploads, kubernetes, jenkins) older than 26 hours, going by its S3 LATEST
             pointer, so a backup that silently stopped is caught however its job broke
   warning   a LATEST pointer that couldn't be read
 
@@ -37,8 +37,8 @@ DEPLOY_GRACE = 5 * 60
 TERMINATING_GRACE = 10 * 60
 BAD_WAITING = {'CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull', 'CreateContainerConfigError'}
 BACKUP_MAX_AGE = 26 * 3600  # nightly, plus two hours of slack
-# file name in BACKUP_LATEST_DIR -> what Slack calls it (S3 prefixes: postgres/nightly, files/nightly, kubernetes/nightly)
-BACKUPS = {'postgres': 'database', 'files': 'uploads', 'kubernetes': 'Kubernetes'}
+# file name in BACKUP_LATEST_DIR -> what Slack calls it (S3 prefixes: <name>/nightly)
+BACKUPS = {'postgres': 'database', 'files': 'uploads', 'kubernetes': 'Kubernetes', 'jenkins': 'Jenkins'}
 
 
 def kubectl_json(*args):
