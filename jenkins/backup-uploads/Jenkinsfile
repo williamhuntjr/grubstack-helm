@@ -161,10 +161,10 @@ with open("slack_payload.json", "w") as f:
 '''
             sh 'python3 notify_slack.py'
             // A Slack outage shouldn't turn a good backup red.
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
             script {
                 if (env.GS_UPLOADS_HEARTBEAT_URL?.trim()) {
-                    sh 'curl -fsS -m 10 -o /dev/null "$GS_UPLOADS_HEARTBEAT_URL" || echo "Uptime Kuma heartbeat failed (backup itself succeeded)"'
+                    sh 'set +x; curl -fsS -m 10 -o /dev/null "$GS_UPLOADS_HEARTBEAT_URL" || echo "Uptime Kuma heartbeat failed (backup itself succeeded)"'
                 }
             }
         }
@@ -177,7 +177,7 @@ with open("slack_payload.json", "w") as f:
     f.write(payload)
 """
             sh 'python3 notify_slack_failure.py'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         cleanup {
             // The archives hold every tenant's files: never leave them on the Jenkins disk.

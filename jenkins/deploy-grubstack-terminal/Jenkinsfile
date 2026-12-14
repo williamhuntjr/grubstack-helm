@@ -9,7 +9,8 @@ pipeline {
         string(name: 'ACTION', defaultValue: 'deploy', description: 'deploy or remove')
         string(name: 'SLUG', description: 'Customer slug')
         string(name: 'API_URL', description: 'Customer API URL')
-        string(name: 'ACCESS_TOKEN', description: 'Customer access token')
+        // password(): stored encrypted and hidden on the build page; the shell reads it from the environment
+        password(name: 'ACCESS_TOKEN', defaultValue: '', description: 'Customer access token')
     }
     stages {
         stage('Deploy') {
@@ -18,11 +19,13 @@ pipeline {
             }
             steps {
                 sh """
+                    # No command echo: this script carries secrets (TODO 31)
+                    set +x
                     helm upgrade --install grubstack-terminal-${params.SLUG} ./grubstack-terminal \\
                         --set customer.host=terminal-${params.SLUG}.grubstack.app \\
                         --set customer.slug=${params.SLUG} \\
                         --set customer.apiUrl=${params.API_URL} \\
-                        --set customer.accessToken=${params.ACCESS_TOKEN} \\
+                        --set customer.accessToken="\$ACCESS_TOKEN" \\
                         --namespace grubstack \\
                         --create-namespace
                     kubectl rollout restart deployment/grubstack-terminal-${params.SLUG} -n grubstack

@@ -61,7 +61,7 @@ with open("keep.txt", "w") as f:
 print(f"{len(ids)} tenants to keep")
 '''
                 sh '''
-                    set -eu
+                    set -eu +x
                     rm -f keep.json keep.txt result.txt
                     curl -sf "$GS_PROD_API_URL/tenants/uploads-keep" -H "X-Service-Token: $GS_SERVICE_TOKEN" -o keep.json
                     python3 keep.py
@@ -176,7 +176,7 @@ with open("slack_payload.json", "w") as f:
     json.dump({"text": text}, f)
 '''
             sh 'python3 notify_slack.py'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         failure {
             writeFile file: 'notify_slack_failure.py', text: """
@@ -192,7 +192,7 @@ with open("slack_payload.json", "w") as f:
     json.dump({"text": text}, f)
 """
             sh 'python3 notify_slack_failure.py'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         cleanup {
             deleteDir()

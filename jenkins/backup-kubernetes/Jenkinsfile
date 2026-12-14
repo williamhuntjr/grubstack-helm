@@ -113,7 +113,7 @@ with open("slack_payload.json", "w") as f:
             sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
             script {
                 if (env.GS_K8S_BACKUP_HEARTBEAT_URL?.trim()) {
-                    sh 'curl -fsS -m 10 -o /dev/null "$GS_K8S_BACKUP_HEARTBEAT_URL" || echo "Uptime Kuma heartbeat failed (backup itself succeeded)"'
+                    sh 'set +x; curl -fsS -m 10 -o /dev/null "$GS_K8S_BACKUP_HEARTBEAT_URL" || echo "Uptime Kuma heartbeat failed (backup itself succeeded)"'
                 }
             }
         }

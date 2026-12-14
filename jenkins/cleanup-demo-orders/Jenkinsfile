@@ -27,7 +27,7 @@ pipeline {
         stage('Clean up demo orders') {
             steps {
                 sh '''
-                    set -eu
+                    set -eu +x
                     rm -f result.json
                     curl -sf -X POST "$GS_PROD_API_URL/tenants/demo-orders/cleanup?dry_run=$DRY_RUN" \
                         -H "X-Service-Token: $GS_SERVICE_TOKEN" -o result.json
@@ -66,7 +66,7 @@ if failed:
     sys.exit(1)
 '''
             sh 'python3 notify_slack.py || echo "Some demo stores failed; see the Slack message"'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         failure {
             writeFile file: 'notify_slack_failure.py', text: """
@@ -76,7 +76,7 @@ with open("slack_payload.json", "w") as f:
     json.dump({"text": text}, f)
 """
             sh 'python3 notify_slack_failure.py'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         cleanup {
             deleteDir()

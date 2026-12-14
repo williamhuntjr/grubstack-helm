@@ -187,6 +187,7 @@ def slack(String text) {
     // Built by Python so quotes in the text can't break the JSON. A Slack outage shouldn't fail the job.
     withEnv(["SLACK_TEXT=${text}"]) {
         sh '''
+            set +x
             python3 -c 'import json, os; print(json.dumps({"text": os.environ["SLACK_TEXT"]}))' > slack_payload.json
             curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true
         '''

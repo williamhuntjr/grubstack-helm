@@ -9,12 +9,13 @@ pipeline {
         string(name: 'ACTION', defaultValue: 'deploy', description: 'deploy or remove')
         string(name: 'SLUG', description: 'Customer slug')
         string(name: 'TENANT_ID', description: 'Tenant UUID')
-        string(name: 'ACCESS_TOKEN', description: 'Customer access token')
+        // password(): stored encrypted and hidden on the build page; the shell reads it from the environment
+        password(name: 'ACCESS_TOKEN', defaultValue: '', description: 'Customer access token')
         string(name: 'DATABASE_HOST', description: 'Database host')
         string(name: 'DATABASE_NAME', description: 'Database name')
         string(name: 'DATABASE_PORT', defaultValue: '5432', description: 'Database port')
         string(name: 'DATABASE_USER', description: 'Database user')
-        string(name: 'DATABASE_PASSWORD', description: 'Database password')
+        password(name: 'DATABASE_PASSWORD', defaultValue: '', description: 'Database password')
         string(name: 'DATABASE_SSL', defaultValue: 'require', description: 'Database SSL mode')
         string(name: 'PRODUCTION_DB', description: 'Production database name')
     }
@@ -25,6 +26,8 @@ pipeline {
             }
             steps {
                 sh """
+                    # No command echo: this script carries secrets (TODO 31)
+                    set +x
                     kubectl create secret generic grubstack-revalidate-${params.SLUG} \\
                         --from-literal=secret=\$(openssl rand -hex 32) \\
                         -n grubstack 2>/dev/null || \\
@@ -34,12 +37,12 @@ pipeline {
                         --set customer.slug=${params.SLUG} \\
                         --set customer.webAppUrl=https://web-${params.SLUG}.grubstack.app \\
                         --set customer.tenantId=${params.TENANT_ID} \\
-                        --set customer.accessToken=${params.ACCESS_TOKEN} \\
+                        --set customer.accessToken="\$ACCESS_TOKEN" \\
                         --set database.host=${params.DATABASE_HOST} \\
                         --set database.name=${params.DATABASE_NAME} \\
                         --set database.port=${params.DATABASE_PORT} \\
                         --set database.user=${params.DATABASE_USER} \\
-                        --set database.password=${params.DATABASE_PASSWORD} \\
+                        --set database.password="\$DATABASE_PASSWORD" \\
                         --set database.ssl=${params.DATABASE_SSL} \\
                         --set database.production=${params.PRODUCTION_DB} \\
                         --set customer.productionApiUrl=\${GS_PRODUCTION_API_URL} \\
@@ -48,7 +51,7 @@ pipeline {
                         --set mail.useTls=\${GS_MAIL_USE_TLS} \\
                         --set mail.useSsl=\${GS_MAIL_USE_SSL} \\
                         --set mail.username=\${GS_MAIL_USERNAME} \\
-                        --set mail.password=\${GS_MAIL_PASSWORD} \\
+                        --set mail.password="\$GS_MAIL_PASSWORD" \\
                         --set "mail.defaultSender=\${GS_MAIL_DEFAULT_SENDER}" \\
                         --set mail.enabled=\${GS_MAIL_ENABLED} \\
                         --set mail.debug=\${GS_MAIL_DEBUG} \\

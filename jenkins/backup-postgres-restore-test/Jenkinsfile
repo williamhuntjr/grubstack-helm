@@ -116,7 +116,7 @@ with open("slack_payload.json", "w") as f:
     json.dump({"text": text}, f)
 '''
             sh 'python3 notify_slack.py'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         failure {
             writeFile file: 'notify_slack_failure.py', text: """
@@ -127,7 +127,7 @@ with open("slack_payload.json", "w") as f:
     f.write(payload)
 """
             sh 'python3 notify_slack_failure.py'
-            sh "curl -sf -X POST \"${env.GS_SLACK_WEBHOOK_URL}\" -H 'Content-Type: application/json' -d @slack_payload.json || true"
+            sh '''set +x; curl -sf -X POST "$GS_SLACK_WEBHOOK_URL" -H 'Content-Type: application/json' -d @slack_payload.json || true'''
         }
         cleanup {
             sh 'docker rm -f "$CONTAINER" > /dev/null 2>&1 || true'
