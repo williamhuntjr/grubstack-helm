@@ -10,11 +10,16 @@ gs-health-check (grubstack-dev-tools/infrastructure/ansible); this covers what o
   critical  the Kubernetes API can't be reached
   warning   a pod Evicted, in CrashLoopBackOff / ImagePullBackOff / ErrImagePull /
             CreateContainerConfigError, or stuck Terminating for more than 10 minutes
+  critical  a nightly backup (postgres, uploads, kubernetes) older than 26 hours, going by its S3 LATEST
+            pointer, so a backup that silently stopped is caught however its job broke
+  warning   a LATEST pointer that couldn't be read
 
   python3 check_cluster.py --dry-run   print problems; posts nothing, changes no state
 
 Env: KUBECONFIG, GS_SLACK_WEBHOOK_URL (never printed), CHECK_STATE_FILE (where state is kept between
-runs), GS_CLUSTER_CHECK_HEARTBEAT_URL (optional Uptime Kuma push URL, pinged when the check ran).
+runs), GS_CLUSTER_CHECK_HEARTBEAT_URL (optional Uptime Kuma push URL, pinged when the check ran),
+BACKUP_LATEST_DIR (folder holding <name>.txt copies of each LATEST pointer, written by the Jenkinsfile;
+the backup checks are skipped when it's unset).
 """
 import json
 import os
@@ -31,6 +36,9 @@ REMIND_SECONDS = 6 * 3600
 DEPLOY_GRACE = 5 * 60
 TERMINATING_GRACE = 10 * 60
 BAD_WAITING = {'CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull', 'CreateContainerConfigError'}
+BACKUP_MAX_AGE = 26 * 3600  # nightly, plus two hours of slack
+# file name in BACKUP_LATEST_DIR -> what Slack calls it (S3 prefixes: postgres/nightly, files/nightly, kubernetes/nightly)
+BACKUPS = {'postgres': 'database', 'files': 'uploads', 'kubernetes': 'Kubernetes'}
 
 
 def kubectl_json(*args):
@@ -89,6 +97,25 @@ def collect(now):
   return problems
 
 
+def collect_backups(now):
+  folder = os.environ.get('BACKUP_LATEST_DIR')
+  if not folder:
+    return {}
+  problems = {}
+  for name, label in BACKUPS.items():
+    try:
+      stamp = open(os.path.join(folder, f'{name}.txt')).read().strip()  # e.g. 2026/12/14/014502Z
+      taken = datetime.strptime(stamp, '%Y/%m/%d/%H%M%SZ').replace(tzinfo=timezone.utc).timestamp()
+    except (OSError, ValueError):
+      problems[f'backup:{name}:unreadable'] = (WARN, f'could not read the {label} backup pointer '
+                                                     f'(s3 {name}/nightly/LATEST)')
+      continue
+    if now - taken > BACKUP_MAX_AGE:
+      problems[f'backup:{name}:stale'] = (CRIT, f'newest {label} backup is {duration(now - taken)} old '
+                                                f'({stamp}); check the backup job')
+  return problems
+
+
 def post_slack(text):
   url = os.environ.get('GS_SLACK_WEBHOOK_URL')
   if not url:
@@ -112,6 +139,7 @@ def duration(seconds):
 def main():
   now = time.time()
   problems = collect(now)
+  problems.update(collect_backups(now))
   for key, (lv, msg) in sorted(problems.items()):
     print(f'{lv:8} {msg}')
   print(f'{len(problems)} problem(s)')

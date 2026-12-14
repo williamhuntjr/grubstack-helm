@@ -4,7 +4,9 @@
 //
 // Needs (Jenkins → Manage Jenkins):
 //   Credentials  kubeconfig-grubstack   (the same one the deploy jobs use)
-//   Global env   GS_SLACK_WEBHOOK_URL (#ops)
+//                aws-backup             (the backup jobs' key; only its ListBucket/GetObject rights are used,
+//                                        to read the postgres, files and kubernetes LATEST pointers)
+//   Global env   GS_SLACK_WEBHOOK_URL (#ops), GS_BACKUP_S3_BUCKET, GS_BACKUP_AWS_REGION
 //                GS_CLUSTER_CHECK_HEARTBEAT_URL (optional) — Uptime Kuma Push monitor URL, pinged every run,
 //                so the check itself stopping (Jenkins down) also raises an alert
 pipeline {
@@ -21,11 +23,28 @@ pipeline {
         KUBECONFIG = credentials('kubeconfig-grubstack')
         // Kept outside the workspace, so a fresh checkout doesn't forget what has been announced
         CHECK_STATE_FILE = "${env.JENKINS_HOME}/gs-monitor/check-cluster-state.json"
+        BACKUP_LATEST_DIR = "${env.WORKSPACE}/backup-latest"
+        AWS_IMAGE = 'amazon/aws-cli:latest'
     }
     stages {
         stage('Check') {
             steps {
                 checkout scm
+                // Copy each nightly backup's LATEST pointer for the staleness check. A failed read leaves the
+                // file missing, which check_cluster.py reports, so this step never fails the build.
+                withCredentials([usernamePassword(credentialsId: 'aws-backup', usernameVariable: 'AWS_ACCESS_KEY_ID', passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    sh '''
+                        rm -rf "$BACKUP_LATEST_DIR" && mkdir -p "$BACKUP_LATEST_DIR"
+                        docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+                            -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION="$GS_BACKUP_AWS_REGION" \
+                            -e BUCKET="$GS_BACKUP_S3_BUCKET" -v "$BACKUP_LATEST_DIR:/out" --entrypoint sh "$AWS_IMAGE" -c '
+                                for p in postgres files kubernetes; do
+                                    aws s3 cp "s3://$BUCKET/$p/nightly/LATEST" "/out/$p.txt" --only-show-errors \
+                                        || rm -f "/out/$p.txt"
+                                done' || true
+                        head "$BACKUP_LATEST_DIR"/*.txt || true
+                    '''
+                }
                 // The webhook comes from the environment inside Python, so it never appears in this log
                 sh 'python3 jenkins/check-cluster/check_cluster.py'
             }
