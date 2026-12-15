@@ -31,7 +31,7 @@ auth0:
   domain: us.auth0.com
   audience: https://api.grubstack.app/v1
 ai:
-  model: claude-sonnet-5
+  model: gpt-6.2-sol
 mail:
   server: mail.grubstack.app
   port: "587"
