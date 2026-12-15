@@ -104,6 +104,8 @@ spec:
                   key: secret
             - name: AI_MODEL
               value: "{{ .Values.ai.model }}"
+            - name: AI_IMAGE_MODEL
+              value: "{{ .Values.ai.imageModel }}"
             - name: MAIL_SERVER
               value: "{{ .Values.mail.server }}"
             - name: MAIL_PORT

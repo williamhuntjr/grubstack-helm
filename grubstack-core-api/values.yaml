@@ -32,6 +32,8 @@ auth0:
   audience: https://api.grubstack.app/v1
 ai:
   model: gpt-6.2-sol
+  # Supports transparent backgrounds (menu cutouts); gpt-image-2 doesn't
+  imageModel: gpt-image-2.6-sunburst
 mail:
   server: mail.grubstack.app
   port: "587"
